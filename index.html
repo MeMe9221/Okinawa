@@ -20,8 +20,10 @@
   window.__FB = null;
   function banner(txt) {
     function show() {
+      Array.prototype.forEach.call(document.querySelectorAll("[data-fbb]"), function (x) { x.remove(); });
       var b = document.createElement("div");
-      b.setAttribute("role", "alert");
+      b.setAttribute("role", "alert"); b.setAttribute("data-fbb", "1");
+      b.addEventListener("click", function () { b.remove(); });
       b.style.cssText = "position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top,0px));z-index:9999;background:#7a1f1f;color:#fff;font:600 14px/1.5 -apple-system,system-ui,sans-serif;padding:12px 14px;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.3)";
       b.textContent = txt;
       document.body.appendChild(b);
@@ -38,7 +40,7 @@
   try { fs.enablePersistence({ synchronizeTabs: true }).catch(function () {}); } catch (e) {}
   var authP = new Promise(function (res, rej) {
     var off = firebase.auth().onAuthStateChanged(function (u) { if (u) { off(); res(u); } });
-    firebase.auth().signInAnonymously().catch(function (e) { rej(mapErr(e)); });
+    firebase.auth().signInAnonymously().catch(function (e) { banner("登入失敗:" + ((e && e.code) || e) + "。請截圖給 Claude。"); rej(mapErr(e)); });
   });
   var base = "rooms/" + ROOM + "/";
   var ERR = { "permission-denied": "not_granted", "unauthenticated": "not_granted", "resource-exhausted": "quota_exceeded", "invalid-argument": "invalid_argument", "deadline-exceeded": "unavailable", "unavailable": "unavailable", "aborted": "unavailable", "internal": "unavailable" };
@@ -67,7 +69,7 @@
     var off = null, dead = false;
     authP.then(function () {
       if (dead) return;
-      off = make().onSnapshot(function (s) { cb(wrap(s)); }, function (e) { if (err) err(mapErr(e)); });
+      off = make().onSnapshot(function (s) { cb(wrap(s)); }, function (e) { if (!window.__fbErrShown) { window.__fbErrShown = 1; banner("資料庫連線錯誤:" + ((e && e.code) || e) + "。請截圖給 Claude。"); } if (err) err(mapErr(e)); });
     }, function (e) { if (err) err(e); });
     return function () { dead = true; if (off) off(); };
   }
@@ -128,6 +130,28 @@
         banner("已匯入 Claude 版的舊資料(" + Object.keys(obj).length + " 筆)。這則提醒重新整理後就會消失。");
       });
     }).catch(function (e) { banner("匯入舊資料失敗:" + ((e && e.message) || e)); });
+  }
+  /* 短連結匯入:#r=房間碼&import=1 → 讀網站上用房間碼加密的 seed.enc(沒有房間碼的人打不開) */
+  if (param("import") === "1") {
+    banner("正在匯入 Claude 版的舊資料…");
+    authP.then(function () {
+      return Promise.all([
+        fetch("seed.enc", { cache: "no-store" }).then(function (r) { if (!r.ok) throw new Error("找不到匯入檔 (" + r.status + ")"); return r.arrayBuffer(); }),
+        crypto.subtle.digest("SHA-256", new TextEncoder().encode(ROOM)).then(function (h) { return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["decrypt"]); })
+      ]);
+    }).then(function (r) {
+      var buf = new Uint8Array(r[0]);
+      return crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, r[1], buf.slice(12));
+    }).then(function (plain) {
+      var obj = JSON.parse(new TextDecoder().decode(plain)), n = 0;
+      return Promise.all(Object.keys(obj).map(function (p) {
+        var ref = fs.doc(base + p);
+        return ref.get().then(function (s) { if (!s.exists) { n++; return ref.set(obj[p]); } });
+      })).then(function () {
+        history.replaceState(null, "", location.pathname + "#r=" + ROOM);
+        banner("匯入完成:新增 " + n + " 筆(共 " + Object.keys(obj).length + " 筆,已經有的不會重複)。重新整理後這則提醒就會消失。");
+      });
+    }).catch(function (e) { banner("匯入失敗:" + ((e && (e.code || e.message)) || e) + "。請截圖給 Claude。"); });
   }
   window.__ROOM = ROOM;
   window.__FB = { use: function (k) { return Promise.resolve(k === "db" ? db : k === "user" ? user : k === "downloads" ? dl : null); } };
